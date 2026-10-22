@@ -216,21 +216,31 @@ function handleAbsen(body) {
   var tanggal = formatTanggal(mockNow);
   var waktu = formatWaktu(mockNow);
 
-  if (tipe === 'PULANG') {
-    if (!cariAbsenHariIni(id, tanggal, 'MASUK')) return { ok: false, error: 'Anda belum absen masuk hari ini. Absen masuk dulu.' };
-  }
-  if (tipe === 'SELESAI_LEMBUR') {
-    if (!cariAbsenHariIni(id, tanggal, 'MULAI_LEMBUR')) return { ok: false, error: 'Anda belum mulai lembur hari ini. Mulai lembur dulu.' };
+  // SELARAS Code.gs: pasangan Pulang/Selesai Lembur dicari per SESI (cariSesiBerlaku)
+  var tanggalSesi = tanggal;
+  var catatan = '';
+  if (PASANGAN_TUTUP[tipe]) {
+    var sesi = cariSesiBerlaku(db.Absensi, id, PASANGAN_TUTUP[tipe], tipe, mockNow);
+    if (!sesi) {
+      return {
+        ok: false,
+        error: tipe === 'PULANG'
+          ? 'Anda belum absen masuk hari ini. Absen masuk dulu.'
+          : 'Anda belum mulai lembur hari ini. Mulai lembur dulu.'
+      };
+    }
+    tanggalSesi = sesi.tanggal;
+    if (sesi.kemarin) catatan = 'Lewat tengah malam, dicatat ' + tanggal + ' ' + waktu;
   }
 
   for (var i = 0; i < KELOMPOK_TIDAK_HADIR.length; i++) {
-    var bentrok = cariAbsenHariIni(id, tanggal, KELOMPOK_TIDAK_HADIR[i]);
+    var bentrok = cariAbsenHariIni(id, tanggalSesi, KELOMPOK_TIDAK_HADIR[i]);
     if (bentrok) return { ok: false, error: 'Hari ini sudah ditandai ' + LABEL_TIPE[KELOMPOK_TIDAK_HADIR[i]].toUpperCase() + ', tidak bisa ' + LABEL_TIPE[tipe] + '.' };
   }
 
-  var sudah = cariAbsenHariIni(id, tanggal, tipe);
+  var sudah = cariAbsenHariIni(id, tanggalSesi, tipe);
   if (sudah) {
-    return { ok: true, sudah_absen: true, tipe_absen: tipe, tanggal: tanggal, waktu: sudah.waktu, pesan: 'Sudah tercatat ' + LABEL_TIPE[tipe] + ' hari ini jam ' + sudah.waktu.substring(0, 5) };
+    return { ok: true, sudah_absen: true, tipe_absen: tipe, tanggal: tanggalSesi, waktu: sudah.waktu, pesan: 'Sudah tercatat ' + LABEL_TIPE[tipe] + ' hari ini jam ' + sudah.waktu.substring(0, 5) };
   }
 
   var config = getConfig();
@@ -241,9 +251,9 @@ function handleAbsen(body) {
     ? hitungStatusWaktu(karyawan.jam_kerja, waktu, config.toleransi_terlambat_menit)
     : 'TIDAK_BERLAKU';
   var idAbsen = 'ABS-' + tanggal.replace(/-/g, '') + '-' + waktu.replace(/:/g, '') + '-' + id;
-  db.Absensi.push([idAbsen, id, karyawan.nama, tanggal, waktu, tipe, lat, lng, jarak, statusLokasi, '', statusVerifikasi, '', '', statusWaktu]);
+  db.Absensi.push([idAbsen, id, karyawan.nama, tanggalSesi, waktu, tipe, lat, lng, jarak, statusLokasi, catatan, statusVerifikasi, '', '', statusWaktu]);
 
-  return { ok: true, sudah_absen: false, tipe_absen: tipe, tanggal: tanggal, waktu: waktu, jarak_dari_kantor_m: jarak, status_lokasi: statusLokasi };
+  return { ok: true, sudah_absen: false, tipe_absen: tipe, tanggal: tanggalSesi, waktu: waktu, jarak_dari_kantor_m: jarak, status_lokasi: statusLokasi };
 }
 
 // SELARAS Code.gs: parseJamKerja / hitungStatusWaktu / teksSel / petaDivisiKaryawan
@@ -267,12 +277,78 @@ function hitungStatusWaktu(jamKerjaTeks, waktu, toleransiMenit) {
   var p = String(waktu).split(':');
   var menit = parseInt(p[0], 10) * 60 + parseInt(p[1], 10);
   if (isNaN(menit)) return 'TIDAK_BERLAKU';
-  var acuan = jadwal[0];
+  var selisihAcuan = selisihMenitMelingkar(menit, jadwal[0].mulai);
   for (var i = 1; i < jadwal.length; i++) {
-    if (Math.abs(jadwal[i].mulai - menit) < Math.abs(acuan.mulai - menit)) acuan = jadwal[i];
+    var selisih = selisihMenitMelingkar(menit, jadwal[i].mulai);
+    if (Math.abs(selisih) < Math.abs(selisihAcuan)) selisihAcuan = selisih;
   }
   var toleransi = isNaN(toleransiMenit) ? DEFAULT_CONFIG.toleransi_terlambat_menit : toleransiMenit;
-  return menit <= acuan.mulai + toleransi ? 'TEPAT_WAKTU' : 'TERLAMBAT';
+  return selisihAcuan <= toleransi ? 'TEPAT_WAKTU' : 'TERLAMBAT';
+}
+
+function selisihMenitMelingkar(menit, mulai) {
+  var d = (((menit - mulai) % 1440) + 1440) % 1440;
+  return d >= 720 ? d - 1440 : d;
+}
+
+// SELARAS Code.gs: MAKS_JAM_SESI / PASANGAN_TUTUP / cariSesiBerlaku / handleStatusAbsen
+var MAKS_JAM_SESI = 30;
+var PASANGAN_TUTUP = { PULANG: 'MASUK', SELESAI_LEMBUR: 'MULAI_LEMBUR' };
+
+function cariSesiBerlaku(rows, idKaryawan, tipeBuka, tipeTutup, now) {
+  var hariIni = formatTanggal(now);
+  var kemarin = formatTanggal(new Date(now.getTime() - 86400000));
+  var buka = {}, tutup = {};
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][1]).trim() !== idKaryawan) continue;
+    var tgl = normalisasiTanggal(rows[i][3]);
+    if (tgl !== hariIni && tgl !== kemarin) continue;
+    var tipe = String(rows[i][5]).trim().toUpperCase();
+    var data = { waktu: normalisasiWaktu(rows[i][4]), id_absen: String(rows[i][0]).trim() };
+    if (tipe === tipeBuka && !buka[tgl]) buka[tgl] = data;
+    if (tipe === tipeTutup && !tutup[tgl]) tutup[tgl] = data;
+  }
+  if (buka[hariIni]) {
+    return { tanggal: hariIni, kemarin: false, buka: buka[hariIni].waktu, tutup: tutup[hariIni] ? tutup[hariIni].waktu : null };
+  }
+  var b = buka[kemarin];
+  if (!b) return null;
+  var t = tutup[kemarin];
+  if (t) {
+    var m = /^ABS-(\d{4})(\d{2})(\d{2})-\d{6}-/.exec(t.id_absen);
+    var tanggalTutup = m ? m[1] + '-' + m[2] + '-' + m[3] : kemarin;
+    return tanggalTutup === hariIni ? { tanggal: kemarin, kemarin: true, buka: b.waktu, tutup: t.waktu } : null;
+  }
+  var jamBuka = new Date(kemarin + 'T' + b.waktu + '+07:00');
+  var umurJam = (now.getTime() - jamBuka.getTime()) / 3600000;
+  if (isNaN(umurJam) || umurJam > MAKS_JAM_SESI) return null;
+  return { tanggal: kemarin, kemarin: true, buka: b.waktu, tutup: null };
+}
+
+function handleStatusAbsen(idKaryawan) {
+  var id = String(idKaryawan || '').trim();
+  if (!id) return { ok: false, error: 'id_karyawan wajib diisi.' };
+  var hariIni = formatTanggal(mockNow);
+  var rows = db.Absensi;
+  var hadir = cariSesiBerlaku(rows, id, 'MASUK', 'PULANG', mockNow);
+  var lembur = cariSesiBerlaku(rows, id, 'MULAI_LEMBUR', 'SELESAI_LEMBUR', mockNow);
+  var tidakHadir = null;
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][1]).trim() !== id || normalisasiTanggal(rows[i][3]) !== hariIni) continue;
+    var tipe = String(rows[i][5]).trim().toUpperCase();
+    if (KELOMPOK_TIDAK_HADIR.indexOf(tipe) !== -1) tidakHadir = tipe;
+  }
+  return {
+    ok: true,
+    tanggal: hariIni,
+    masuk: hadir ? hadir.buka : null,
+    pulang: hadir ? hadir.tutup : null,
+    masuk_kemarin: !!(hadir && hadir.kemarin),
+    mulai_lembur: lembur ? lembur.buka : null,
+    selesai_lembur: lembur ? lembur.tutup : null,
+    mulai_lembur_kemarin: !!(lembur && lembur.kemarin),
+    tidak_hadir: tidakHadir
+  };
 }
 
 function teksSel(nilai) {
@@ -848,6 +924,7 @@ function doGet(params) {
   var action = String(params.action || '').trim();
   if (action === 'getKaryawan') return handleGetKaryawan();
   if (action === 'riwayat') return handleRiwayat(params);
+  if (action === 'statusAbsen') return handleStatusAbsen(params.id_karyawan);
   if (action === 'getDaftarAdmin') return handleGetDaftarAdmin();
   if (action === 'getAntreanLembur') return handleGetAntreanLembur(params.actor_id_admin);
   if (action === 'getRekapGaji') return handleGetRekapGaji(params.actor_id_admin, params);

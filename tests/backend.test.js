@@ -738,6 +738,33 @@ test('kuota cuti: tanggal_daftar bertipe Date (dari Sheet) dibaca benar, bukan d
   var daftar = backend.doGet({ action: 'getKuotaCuti', actor_id_admin: 'ADM001' }).kuota;
   assert.strictEqual(daftar.filter(function (x) { return x.id_karyawan === 'OKT001'; })[0].tanggal_daftar, '2021-03-01');
 });
+// ===================== SHIFT LEWAT TENGAH MALAM (paritas dgn e2e-shift / Code.gs asli) =====================
+
+function absenJam(iso, id, tipe) {
+  backend.setNow(new Date(iso));
+  return backend.doPost({ action: 'absen', id_karyawan: id, tipe_absen: tipe, lat: -7.3234422729931525, lng: 110.19331425092193 });
+}
+
+test('shift malam: pulang besok pagi diterima, dicatat di tanggal masuk + catatan', function () {
+  absenJam('2026-07-29T23:00:00+07:00', 'OKT001', 'MASUK');
+  var r = absenJam('2026-07-30T07:02:00+07:00', 'OKT001', 'PULANG');
+  assert.strictEqual(r.ok, true, r.error);
+  assert.strictEqual(r.tanggal, '2026-07-29');
+  var baris = backend.getSheetData('Absensi').slice(-1)[0];
+  assert.strictEqual(baris[10], 'Lewat tengah malam, dicatat 2026-07-30 07:02:00');
+  var s = backend.doGet({ action: 'statusAbsen', id_karyawan: 'OKT001' });
+  assert.strictEqual(s.masuk_kemarin, true);
+  assert.strictEqual(s.pulang, '07:02:00');
+});
+
+test('statusAbsen: sesi kemarin > 30 jam tidak berlaku lagi', function () {
+  absenJam('2026-07-29T07:00:00+07:00', 'OKT001', 'MASUK');
+  backend.setNow(new Date('2026-07-30T13:00:01+07:00'));
+  var s = backend.doGet({ action: 'statusAbsen', id_karyawan: 'OKT001' });
+  assert.strictEqual(s.masuk, null);
+  assert.strictEqual(absenJam('2026-07-30T13:00:02+07:00', 'OKT001', 'PULANG').ok, false);
+});
+
 // ===================== RINGKASAN =====================
 
 console.log('');

@@ -8,8 +8,9 @@
  *   POST action=absen   {id_karyawan, lat, lng, tipe_absen} → catat absen
  *        tipe_absen: "MASUK", "PULANG", "MULAI_LEMBUR", atau "SELESAI_LEMBUR" SAJA.
  *        - Semua tipe ini wajib sertakan lat/lng (perlu verifikasi lokasi).
- *        - PULANG ditolak kalau belum ada MASUK di hari yang sama.
- *        - SELESAI_LEMBUR ditolak kalau belum ada MULAI_LEMBUR di hari yang sama.
+ *        - PULANG ditolak kalau belum ada MASUK di sesi yang berlaku (hari ini,
+ *          atau kemarin utk shift lewat tengah malam — lihat cariSesiBerlaku).
+ *        - SELESAI_LEMBUR ditolak kalau belum ada MULAI_LEMBUR (aturan sesi sama).
  *        - Ditolak kalau hari itu sudah ada Cuti/Sakit/Izin yang DISETUJUI
  *          (lihat fitur Pengajuan Izin di bawah — cuti/sakit/izin TIDAK BISA
  *          di-self-report langsung dari layar absen).
@@ -17,6 +18,7 @@
  *          LIHAT hitungStatusWaktu) — HANYA info utk admin, TIDAK muncul di respons
  *          ke karyawan (layar karyawan sengaja tidak berubah).
  *   GET  ?action=riwayat&id_karyawan=..&bulan=YYYY-MM → data absen 1 bulan
+ *   GET  ?action=statusAbsen&id_karyawan=..   → status 4 tombol layar Absen (sesi berlaku)
  *
  * id_karyawan = "OKT" + NIK (mis. OKT123456). Nama kolom/parameter tetap
  * id_karyawan di seluruh tab & API — cuma isinya yang berformat NIK.
@@ -107,6 +109,7 @@ function doGet(e) {
     var action = (e.parameter.action || '').trim();
     if (action === 'getKaryawan') return jsonOut(handleGetKaryawan());
     if (action === 'riwayat') return jsonOut(handleRiwayat(e.parameter));
+    if (action === 'statusAbsen') return jsonOut(handleStatusAbsen(e.parameter.id_karyawan));
     if (action === 'getDaftarAdmin') return jsonOut(handleGetDaftarAdmin());
     if (action === 'getAntreanLembur') return jsonOut(handleGetAntreanLembur(e.parameter.actor_id_admin));
     if (action === 'getRekapGaji') return jsonOut(handleGetRekapGaji(e.parameter.actor_id_admin, e.parameter));
@@ -270,25 +273,30 @@ function handleAbsen(body) {
     var tanggal = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
     var waktu = Utilities.formatDate(now, TIMEZONE, 'HH:mm:ss');
 
-    // Absen pulang cuma masuk akal kalau sudah ada absen masuk hari itu.
-    if (tipe === 'PULANG') {
-      var sudahMasuk = cariAbsenHariIni(id, tanggal, 'MASUK');
-      if (!sudahMasuk) {
-        return { ok: false, error: 'Anda belum absen masuk hari ini. Absen masuk dulu.' };
+    // Pulang cuma masuk akal kalau sudah Masuk (sama: Selesai Lembur butuh
+    // Mulai Lembur). Pasangannya dicari per SESI, bukan per tanggal, supaya
+    // shift lewat tengah malam bisa ditutup keesokan harinya — lihat
+    // cariSesiBerlaku. Baris penutup memakai tanggal sesi (tanggal Masuk).
+    var tanggalSesi = tanggal;
+    var catatan = '';
+    if (PASANGAN_TUTUP[tipe]) {
+      var sesi = cariSesiBerlaku(getSheet(SHEET_ABSENSI).getDataRange().getValues(), id, PASANGAN_TUTUP[tipe], tipe, now);
+      if (!sesi) {
+        return {
+          ok: false,
+          error: tipe === 'PULANG'
+            ? 'Anda belum absen masuk hari ini. Absen masuk dulu.'
+            : 'Anda belum mulai lembur hari ini. Mulai lembur dulu.'
+        };
       }
-    }
-    // Sama halnya, Selesai Lembur cuma masuk akal kalau sudah Mulai Lembur.
-    if (tipe === 'SELESAI_LEMBUR') {
-      var sudahMulaiLembur = cariAbsenHariIni(id, tanggal, 'MULAI_LEMBUR');
-      if (!sudahMulaiLembur) {
-        return { ok: false, error: 'Anda belum mulai lembur hari ini. Mulai lembur dulu.' };
-      }
+      tanggalSesi = sesi.tanggal;
+      if (sesi.kemarin) catatan = 'Lewat tengah malam, dicatat ' + tanggal + ' ' + waktu;
     }
 
-    // Kalau hari ini sudah ada Cuti/Sakit/Izin yang DISETUJUI (ditulis lewat
+    // Kalau tanggal itu sudah ada Cuti/Sakit/Izin yang DISETUJUI (ditulis lewat
     // tulisAbsenTidakHadir), tolak absen Hadir/Lembur hari itu.
     for (var i = 0; i < KELOMPOK_TIDAK_HADIR.length; i++) {
-      var bentrok = cariAbsenHariIni(id, tanggal, KELOMPOK_TIDAK_HADIR[i]);
+      var bentrok = cariAbsenHariIni(id, tanggalSesi, KELOMPOK_TIDAK_HADIR[i]);
       if (bentrok) {
         return {
           ok: false,
@@ -297,13 +305,13 @@ function handleAbsen(body) {
       }
     }
 
-    var sudah = cariAbsenHariIni(id, tanggal, tipe);
+    var sudah = cariAbsenHariIni(id, tanggalSesi, tipe);
     if (sudah) {
       return {
         ok: true,
         sudah_absen: true,
         tipe_absen: tipe,
-        tanggal: tanggal,
+        tanggal: tanggalSesi,
         waktu: sudah.waktu,
         pesan: 'Sudah tercatat ' + LABEL_TIPE[tipe] + ' hari ini jam ' + sudah.waktu.substring(0, 5)
       };
@@ -323,14 +331,14 @@ function handleAbsen(body) {
       idAbsen,
       id,
       karyawan.nama,
-      tanggal,
+      tanggalSesi, // = tanggal hari ini, KECUALI penutup shift lewat tengah malam
       waktu,
       tipe,
       lat,
       lng,
       jarak,
       statusLokasi,
-      '', // catatan — hanya diisi admin/sistem untuk baris input manual/pengajuan
+      catatan, // diisi sistem utk penutup shift lewat tengah malam / baris pengajuan
       statusVerifikasi, // relevan khusus utk MULAI_LEMBUR/SELESAI_LEMBUR
       '', // diverifikasi_oleh
       '', // waktu_verifikasi
@@ -341,7 +349,7 @@ function handleAbsen(body) {
       ok: true,
       sudah_absen: false,
       tipe_absen: tipe,
-      tanggal: tanggal,
+      tanggal: tanggalSesi,
       waktu: waktu,
       jarak_dari_kantor_m: jarak,
       status_lokasi: statusLokasi
@@ -404,18 +412,27 @@ function parseJamKerja(teks) {
 // waktu = "HH:mm:ss" jam server. Terlambat kalau jam masuk (menit penuh, detik
 // diabaikan) lewat dari jam mulai shift + toleransi. Kalau ada >1 shift, shift
 // acuan = yang jam mulainya PALING DEKAT dgn jam absen (seri → shift pertama).
+// Jarak dihitung melingkar 24 jam: Masuk 00.10 utk shift 23.00 = telat 70
+// menit (bukan "dekat ke shift 07.00").
 function hitungStatusWaktu(jamKerjaTeks, waktu, toleransiMenit) {
   var jadwal = parseJamKerja(jamKerjaTeks);
   if (jadwal.length === 0) return 'TIDAK_BERLAKU';
   var p = String(waktu).split(':');
   var menit = parseInt(p[0], 10) * 60 + parseInt(p[1], 10);
   if (isNaN(menit)) return 'TIDAK_BERLAKU';
-  var acuan = jadwal[0];
+  var selisihAcuan = selisihMenitMelingkar(menit, jadwal[0].mulai);
   for (var i = 1; i < jadwal.length; i++) {
-    if (Math.abs(jadwal[i].mulai - menit) < Math.abs(acuan.mulai - menit)) acuan = jadwal[i];
+    var selisih = selisihMenitMelingkar(menit, jadwal[i].mulai);
+    if (Math.abs(selisih) < Math.abs(selisihAcuan)) selisihAcuan = selisih;
   }
   var toleransi = isNaN(toleransiMenit) ? DEFAULT_CONFIG.toleransi_terlambat_menit : toleransiMenit;
-  return menit <= acuan.mulai + toleransi ? 'TEPAT_WAKTU' : 'TERLAMBAT';
+  return selisihAcuan <= toleransi ? 'TEPAT_WAKTU' : 'TERLAMBAT';
+}
+
+// Selisih jam absen terhadap jam mulai shift, -720..719 menit (negatif = lebih awal).
+function selisihMenitMelingkar(menit, mulai) {
+  var d = (((menit - mulai) % 1440) + 1440) % 1440;
+  return d >= 720 ? d - 1440 : d;
 }
 
 // Sel Sheet bisa undefined (Sheet lama belum dimigrasi) atau bertipe angka.
@@ -446,6 +463,83 @@ function cariAbsenHariIni(idKaryawan, tanggal, tipe) {
     }
   }
   return null;
+}
+
+// ---------- Sesi kerja & shift lewat tengah malam ----------
+//
+// Guest House malam (23.00-07.00) & Satpam 24 jam (07.00-07.00) Pulang-nya
+// jatuh di tanggal BERIKUTNYA. Karena itu Pulang/Selesai Lembur dipasangkan
+// dgn SESI yang sedang berlaku, bukan dgn tanggal kalender:
+//  1. Ada Masuk hari ini → itu sesinya (perilaku lama, shift biasa).
+//  2. Belum Masuk hari ini → sesi KEMARIN, asal belum ditutup dan dibuka
+//     paling lama MAKS_JAM_SESI jam lalu (atau baru saja ditutup hari ini,
+//     supaya layar karyawan tetap menampilkan jam pulangnya).
+// Penutup sesi kemarin ditulis dgn tanggal sesi (tanggal Masuk) → riwayat,
+// rekap, & pasangan lembur tetap per tanggal; jam asli ada di catatan.
+var MAKS_JAM_SESI = 30; // satpam 24 jam + kelonggaran pulang telat
+var PASANGAN_TUTUP = { PULANG: 'MASUK', SELESAI_LEMBUR: 'MULAI_LEMBUR' };
+
+function cariSesiBerlaku(rows, idKaryawan, tipeBuka, tipeTutup, now) {
+  var hariIni = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
+  var kemarin = Utilities.formatDate(new Date(now.getTime() - 86400000), TIMEZONE, 'yyyy-MM-dd');
+  var buka = {}, tutup = {};
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][1]).trim() !== idKaryawan) continue;
+    var tgl = normalisasiTanggal(rows[i][3]);
+    if (tgl !== hariIni && tgl !== kemarin) continue;
+    var tipe = String(rows[i][5]).trim().toUpperCase();
+    var data = { waktu: normalisasiWaktu(rows[i][4]), id_absen: String(rows[i][0]).trim() };
+    if (tipe === tipeBuka && !buka[tgl]) buka[tgl] = data;
+    if (tipe === tipeTutup && !tutup[tgl]) tutup[tgl] = data;
+  }
+
+  if (buka[hariIni]) {
+    return { tanggal: hariIni, kemarin: false, buka: buka[hariIni].waktu, tutup: tutup[hariIni] ? tutup[hariIni].waktu : null };
+  }
+  var b = buka[kemarin];
+  if (!b) return null;
+  var t = tutup[kemarin];
+  if (t) {
+    // Ditutup kemarin juga = shift biasa yang sudah selesai. Ditutup hari ini
+    // (lewat tengah malam) = masih ditampilkan sbg sesi berlaku hari ini.
+    var m = /^ABS-(\d{4})(\d{2})(\d{2})-\d{6}-/.exec(t.id_absen);
+    var tanggalTutup = m ? m[1] + '-' + m[2] + '-' + m[3] : kemarin;
+    return tanggalTutup === hariIni ? { tanggal: kemarin, kemarin: true, buka: b.waktu, tutup: t.waktu } : null;
+  }
+  // Jam di Sheet = WIB (TIMEZONE Asia/Jakarta, UTC+7 tanpa DST).
+  var jamBuka = new Date(kemarin + 'T' + b.waktu + '+07:00');
+  var umurJam = (now.getTime() - jamBuka.getTime()) / 3600000;
+  if (isNaN(umurJam) || umurJam > MAKS_JAM_SESI) return null;
+  return { tanggal: kemarin, kemarin: true, buka: b.waktu, tutup: null };
+}
+
+// GET action=statusAbsen — status tombol layar Absen karyawan, dihitung di
+// server dgn aturan sesi yang SAMA persis dgn handleAbsen.
+function handleStatusAbsen(idKaryawan) {
+  var id = String(idKaryawan || '').trim();
+  if (!id) return { ok: false, error: 'id_karyawan wajib diisi.' };
+  var now = new Date();
+  var hariIni = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
+  var rows = getSheet(SHEET_ABSENSI).getDataRange().getValues();
+  var hadir = cariSesiBerlaku(rows, id, 'MASUK', 'PULANG', now);
+  var lembur = cariSesiBerlaku(rows, id, 'MULAI_LEMBUR', 'SELESAI_LEMBUR', now);
+  var tidakHadir = null;
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][1]).trim() !== id || normalisasiTanggal(rows[i][3]) !== hariIni) continue;
+    var tipe = String(rows[i][5]).trim().toUpperCase();
+    if (KELOMPOK_TIDAK_HADIR.indexOf(tipe) !== -1) tidakHadir = tipe;
+  }
+  return {
+    ok: true,
+    tanggal: hariIni,
+    masuk: hadir ? hadir.buka : null,
+    pulang: hadir ? hadir.tutup : null,
+    masuk_kemarin: !!(hadir && hadir.kemarin),
+    mulai_lembur: lembur ? lembur.buka : null,
+    selesai_lembur: lembur ? lembur.tutup : null,
+    mulai_lembur_kemarin: !!(lembur && lembur.kemarin),
+    tidak_hadir: tidakHadir
+  };
 }
 
 function haversineMeter(lat1, lng1, lat2, lng2) {

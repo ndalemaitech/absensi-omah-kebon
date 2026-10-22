@@ -20,7 +20,7 @@
   var riwayatCache = {}; // { 'YYYY-MM': [records] } — supaya kalender tampil instan, tanpa nunggu network
   // waktu (string) atau null per tipe absen hari ini. tidak_hadir menyimpan
   // TIPE (CUTI/SAKIT/IZIN) kalau hari ini ada izin yang disetujui.
-  var statusHariIni = { masuk: null, pulang: null, mulai_lembur: null, selesai_lembur: null, tidak_hadir: null };
+  var statusHariIni = statusKosong();
   var tipeAbsenAktif = 'MASUK'; // tipe yang terakhir ditekan, dikunci saat konfirmasi/kirim berlangsung
 
   // ---- Peta terpusat 4 tipe absen tap-langsung (Hadir + Lembur). Cuti/Sakit/
@@ -420,6 +420,9 @@
   // karyawan tidak perlu menekan tombol dulu baru tahu ditolak:
   //  - PULANG baru bisa ditekan setelah MASUK tercatat.
   //  - SELESAI LEMBUR baru bisa ditekan setelah MULAI LEMBUR tercatat.
+  //  - Shift lewat tengah malam (masuk_kemarin / mulai_lembur_kemarin): Masuk
+  //    kemarin masih terbuka → PULANG aktif, MASUK juga tetap aktif (Satpam
+  //    24 jam pulang lalu langsung masuk shift berikutnya).
   //  - Lembur TIDAK diblokir oleh Masuk/Pulang (boleh terjadi di hari yg sama).
   //  - Kalau hari ini ada izin (Cuti/Sakit/Izin) yang SUDAH DISETUJUI
   //    (statusHariIni.tidak_hadir terisi), keempat tombol ini dikunci — sama
@@ -429,18 +432,29 @@
     var s = statusHariIni;
     var izinAktif = !!s.tidak_hadir;
 
-    aturTombol('MASUK', !!s.masuk, !!s.masuk || izinAktif);
-    aturTombol('PULANG', !!s.pulang, !!s.pulang || !s.masuk || izinAktif);
-    aturTombol('MULAI_LEMBUR', !!s.mulai_lembur, !!s.mulai_lembur || izinAktif);
-    aturTombol('SELESAI_LEMBUR', !!s.selesai_lembur, !!s.selesai_lembur || !s.mulai_lembur || izinAktif);
+    var masukHariIni = !!s.masuk && !s.masuk_kemarin;
+    var mulaiLemburHariIni = !!s.mulai_lembur && !s.mulai_lembur_kemarin;
+
+    aturTombol('MASUK', masukHariIni, masukHariIni || izinAktif);
+    aturTombol('PULANG', !!s.pulang, !!s.pulang || !s.masuk || (izinAktif && !s.masuk_kemarin));
+    aturTombol('MULAI_LEMBUR', mulaiLemburHariIni, mulaiLemburHariIni || izinAktif);
+    aturTombol('SELESAI_LEMBUR', !!s.selesai_lembur, !!s.selesai_lembur || !s.mulai_lembur || (izinAktif && !s.mulai_lembur_kemarin));
 
     var ringkasan = [];
-    if (s.masuk) ringkasan.push('Masuk ' + jamPendek(s.masuk));
+    if (s.masuk) ringkasan.push('Masuk ' + (s.masuk_kemarin ? 'kemarin ' : '') + jamPendek(s.masuk));
     if (s.pulang) ringkasan.push('Pulang ' + jamPendek(s.pulang));
-    if (s.mulai_lembur) ringkasan.push('Mulai Lembur ' + jamPendek(s.mulai_lembur));
+    if (s.mulai_lembur) ringkasan.push('Mulai Lembur ' + (s.mulai_lembur_kemarin ? 'kemarin ' : '') + jamPendek(s.mulai_lembur));
     if (s.selesai_lembur) ringkasan.push('Selesai Lembur ' + jamPendek(s.selesai_lembur));
     if (s.tidak_hadir) ringkasan.push((LABEL_IZIN_TAMPIL[s.tidak_hadir] || s.tidak_hadir) + ' hari ini (disetujui)');
     $('status-absen').textContent = ringkasan.join(' · ');
+  }
+
+  function statusKosong() {
+    return {
+      masuk: null, pulang: null, masuk_kemarin: false,
+      mulai_lembur: null, selesai_lembur: null, mulai_lembur_kemarin: false,
+      tidak_hadir: null
+    };
   }
 
   function aturTombol(tipe, selesai, disabled) {
@@ -453,12 +467,12 @@
   // dgn cek sesi — lihat komentar di sana). Pemanggil lain yang tidak butuh
   // promise-nya (refresh, nav, dsb) tetap bisa panggil spt biasa tanpa pakai
   // nilai baliknya.
+  // Status dihitung server (action=statusAbsen) dgn aturan sesi yang sama
+  // dgn handleAbsen — termasuk shift lewat tengah malam yang Masuk-nya kemarin.
   function cekAbsenHariIni(sesi) {
-    var hariIni = new Date();
-    var tglIni = tanggalISO(hariIni);
-    var bulan = tglIni.substring(0, 7);
-    statusHariIni = { masuk: null, pulang: null, mulai_lembur: null, selesai_lembur: null, tidak_hadir: null };
-    return apiGet({ action: 'riwayat', id_karyawan: sesi.id_karyawan, bulan: bulan })
+    var tglIni = tanggalISO(new Date());
+    statusHariIni = statusKosong();
+    return apiGet({ action: 'statusAbsen', id_karyawan: sesi.id_karyawan })
       .then(function (data) {
         // Sesi bisa saja sudah diganti/dihapus selagi request ini masih
         // berjalan (mis. validasiSesi mendeteksi PIN direset admin & paksa
@@ -466,13 +480,8 @@
         var sesiSaatIni = getSesi();
         if (!sesiSaatIni || sesiSaatIni.id_karyawan !== sesi.id_karyawan) return;
         if (!data.ok) return;
-        data.records.forEach(function (r) {
-          if (r.tanggal !== tglIni) return;
-          if (r.tipe_absen === 'MASUK') statusHariIni.masuk = r.waktu;
-          if (r.tipe_absen === 'PULANG') statusHariIni.pulang = r.waktu;
-          if (r.tipe_absen === 'MULAI_LEMBUR') statusHariIni.mulai_lembur = r.waktu;
-          if (r.tipe_absen === 'SELESAI_LEMBUR') statusHariIni.selesai_lembur = r.waktu;
-          if (LABEL_IZIN_TAMPIL[r.tipe_absen]) statusHariIni.tidak_hadir = r.tipe_absen;
+        Object.keys(statusHariIni).forEach(function (k) {
+          if (data[k] !== undefined) statusHariIni[k] = data[k];
         });
         perbaruiTombolAbsen();
         simpanCacheStatus(sesi.id_karyawan, tglIni, statusHariIni);
@@ -581,8 +590,13 @@
           return;
         }
 
+        // Masuk/Mulai Lembur baru = sesi hari ini; sesi kemarin (kalau ada) tidak
+        // ditampilkan lagi. data.tanggal = tanggal sesi (bisa kemarin utk
+        // Pulang lewat tengah malam), cache status tetap dikunci ke hari ini.
+        if (tipe === 'MASUK') { statusHariIni.masuk_kemarin = false; statusHariIni.pulang = null; }
+        if (tipe === 'MULAI_LEMBUR') { statusHariIni.mulai_lembur_kemarin = false; statusHariIni.selesai_lembur = null; }
         statusHariIni[KUNCI_STATUS[tipe]] = data.waktu;
-        simpanCacheStatus(sesi.id_karyawan, data.tanggal, statusHariIni);
+        simpanCacheStatus(sesi.id_karyawan, tanggalISO(new Date()), statusHariIni);
 
         if (data.sudah_absen) {
           // sudah tercatat sebelumnya — cukup refresh tombol, tanpa layar sukses
