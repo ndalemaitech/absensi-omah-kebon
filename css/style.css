@@ -846,6 +846,21 @@ h1 {
   margin-bottom: 4px;
 }
 
+/* Safari iPhone: gaya bawaan input tanggal mengabaikan width 100% sehingga
+   kolom melewati tepi layar. min-height menjaga tinggi saat masih kosong. */
+.input-tanggal {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 56px;
+}
+
+.input-tanggal::-webkit-date-and-time-value {
+  text-align: left;
+}
+
 .input-teks-area {
   resize: vertical;
   min-height: 80px;

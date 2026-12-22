@@ -9,7 +9,7 @@
  * tidak perlu app-shell offline seperti app karyawan ini.
  */
 
-var VERSI = 'absensi-ok-v19';
+var VERSI = 'absensi-ok-v20';
 
 var APP_SHELL = [
   './',
