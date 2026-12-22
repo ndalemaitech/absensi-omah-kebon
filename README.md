@@ -2,7 +2,11 @@
 
 Aplikasi absensi karyawan Omah Kebon (klien Ndalem AI Tech). PWA mobile-first + Google Apps Script + Google Sheet. Nol biaya operasional.
 
-**Fase saat ini: Fase A (build & testing internal)** — Sheet + Apps Script di akun Google Ndalem AI Tech, frontend di GitHub Pages akun Ndalem AI Tech. Migrasi ke akun klien (Fase B) dilakukan nanti setelah lolos testing.
+**Status: live dan dipakai klien.** Sheet + Apps Script ada di akun Google klien (Fase B, sejak Oktober 2026), frontend di GitHub Pages akun Ndalem AI Tech.
+
+**Update 2026-12-22:** kolom tanggal di form Ajukan Izin tidak lagi melewati tepi layar di iPhone (`sw.js` v20).
+
+**Update 2026-10-22:** shift lewat tengah malam. Pulang dan Selesai Lembur dipasangkan per sesi (Masuk yang belum ditutup, maksimal 30 jam) dan dicatat di tanggal Masuk. Status absen dihitung server lewat endpoint `statusAbsen`.
 
 **Update 2026-08-07:** revisi besar pasca-demo teknis dengan Mas Abim/Mbak Tika/Bu Lis. Ringkasan: tipe absen **Off dihapus** (cukup lewat Izin), **Cuti dibatasi maks 2 hari per pengajuan**, ditambah sistem **Kuota Cuti** (otomatis 12 hari/tahun setelah 1 tahun kerja, bisa di-override manual Owner), approval pengajuan **tanpa dialog catatan** (langsung Setujui/Tolak), Jenis Izin di form karyawan jadi **dropdown**, tombol **back** & **refresh** ditambah di beberapa layar, foto lampiran sekarang bisa dari **galeri** (bukan cuma kamera), tab **Rekap** dirombak (kolom Hari Kerja/Izin/Cuti + filter lengkap + export CSV/PDF), **Kelola Akun Admin** sekarang role bebas teks (bukan cuma Owner/HR/Rekap), dan optimasi **loading terasa instan** saat buka app (lihat bagian Testing/Phase 0 di bawah). Field notifikasi (in-app, push saat app tertutup) **DITUNDA** — belum dikerjakan, nunggu fitur lain stabil dulu.
 
@@ -28,8 +32,10 @@ Aplikasi absensi karyawan Omah Kebon (klien Ndalem AI Tech). PWA mobile-first + 
 └── tests/                    # test otomatis (Node, tidak ikut di-deploy) — lihat bagian Testing
     ├── mockBackend.js
     ├── backend.test.js
+    ├── gasHarness.js
     ├── e2e-karyawan.test.js
-    └── e2e-admin.test.js
+    ├── e2e-admin.test.js
+    └── e2e-shift.test.js
 ```
 
 ## Setup Backend (manual, sekali jalan — pakai akun Google Ndalem AI Tech)
@@ -162,8 +168,9 @@ Folder `tests/` berisi test otomatis yang jalan di Node, bukan bagian dari app y
 - `backend.test.js` — test logic murni (tanpa DOM), jalankan: `node tests/backend.test.js`
 - `e2e-karyawan.test.js` — test end-to-end app karyawan pakai jsdom, jalankan: `node tests/e2e-karyawan.test.js` (butuh `npm install jsdom` sekali di folder ini)
 - `e2e-admin.test.js` — test end-to-end dashboard admin pakai jsdom, jalankan: `node tests/e2e-admin.test.js`
+- `e2e-shift.test.js` — test shift lewat tengah malam dengan `Code.gs` asli (lewat `gasHarness.js`), jalankan: `node tests/e2e-shift.test.js`
 
-Status per 2026-08-07 (revisi pasca-demo + Phase 0 perceived-loading): 56 test backend + 21 test e2e karyawan + 18 test e2e admin — **95/95 PASS**.
+Status per 2026-12-22: 79 test backend + 21 test e2e karyawan + 27 test e2e admin + 17 test e2e shift — **144/144 PASS**.
 
 ### Phase 0 — loading terasa instan
 
